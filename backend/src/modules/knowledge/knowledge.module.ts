@@ -7,6 +7,7 @@ import { SupabaseService } from '../../core/database/supabase.service';
 import { AIFactory } from '../../core/ai/ai.factory';
 import { OpenAIProvider } from '../../core/ai/openai.provider';
 import { GroqProvider } from '../../core/ai/groq.provider';
+import { GeminiProvider } from '../../core/ai/gemini.provider';
 
 @Module({
   controllers: [KnowledgeController],
@@ -18,6 +19,7 @@ import { GroqProvider } from '../../core/ai/groq.provider';
     AIFactory,
     OpenAIProvider,
     GroqProvider,
+    GeminiProvider,
   ],
   exports: [KnowledgeService],
 })

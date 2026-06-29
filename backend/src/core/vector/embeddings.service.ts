@@ -10,6 +10,8 @@ import { Injectable, Logger } from '@nestjs/common';
  *   COHERE_API_KEY     required
  *   COHERE_EMBED_MODEL default 'embed-v4.0'
  *   COHERE_EMBED_DIM   default 1024 (embed-v4.0 supports 256/512/1024/1536)
+ *   GEMINI_API_KEY     optional fallback only
+ *   GEMINI_EMBED_MODEL default 'gemini-embedding-001'
  */
 @Injectable()
 export class EmbeddingsService {
@@ -20,10 +22,18 @@ export class EmbeddingsService {
   readonly dimension = Number(process.env.COHERE_EMBED_DIM) || 1024;
   // Cohere allows at most 96 texts per embed call.
   private readonly MAX_BATCH = 96;
+  private readonly geminiKey = (process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY)?.trim();
+  private readonly geminiModel = process.env.GEMINI_EMBED_MODEL || 'gemini-embedding-001';
 
   constructor() {
     if (!process.env.COHERE_API_KEY) {
-      this.logger.warn('COHERE_API_KEY not set — embeddings will fail at runtime');
+      if (this.geminiKey) {
+        this.logger.warn('COHERE_API_KEY not set - Gemini embeddings fallback will be used');
+      } else {
+        this.logger.warn('COHERE_API_KEY not set - embeddings will fail at runtime');
+      }
+    } else {
+      this.logger.log(`Embeddings provider: Cohere (${this.model}, ${this.dimension}d)`);
     }
   }
 
@@ -35,6 +45,7 @@ export class EmbeddingsService {
 
   /** Embed documents for storage (input_type=search_document). */
   async generateEmbeddings(texts: string[]): Promise<number[][]> {
+    if (!texts.length) return [];
     const out: number[][] = [];
     for (let i = 0; i < texts.length; i += this.MAX_BATCH) {
       const batch = texts.slice(i, i + this.MAX_BATCH);
@@ -48,34 +59,40 @@ export class EmbeddingsService {
     inputType: 'search_query' | 'search_document',
   ): Promise<number[][]> {
     const apiKey = process.env.COHERE_API_KEY;
-    if (!apiKey) throw new Error('COHERE_API_KEY not configured');
+    if (!apiKey) return this.embedGeminiFallback(texts, inputType);
 
-    const res = await fetch(this.apiUrl, {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${apiKey}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        model: this.model,
-        texts,
-        input_type: inputType,
-        embedding_types: ['float'],
-        output_dimension: this.dimension,
-      }),
-    });
+    try {
+      const res = await fetch(this.apiUrl, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${apiKey}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          model: this.model,
+          texts,
+          input_type: inputType,
+          embedding_types: ['float'],
+          output_dimension: this.dimension,
+        }),
+      });
 
-    if (!res.ok) {
-      const detail = await res.text().catch(() => '');
-      throw new Error(`Cohere embed failed (${res.status}): ${detail.slice(0, 300)}`);
+      if (!res.ok) {
+        const detail = await res.text().catch(() => '');
+        throw new Error(`Cohere embed failed (${res.status}): ${detail.slice(0, 300)}`);
+      }
+
+      const data: { embeddings?: { float?: number[][] } } = await res.json();
+      const vectors = data.embeddings?.float;
+      if (!vectors || vectors.length !== texts.length) {
+        throw new Error('Cohere embed returned unexpected payload');
+      }
+      return vectors;
+    } catch (err) {
+      if (!this.geminiKey) throw err;
+      this.logger.warn(`Cohere embed failed, using Gemini fallback: ${err}`);
+      return this.embedGeminiFallback(texts, inputType);
     }
-
-    const data: { embeddings?: { float?: number[][] } } = await res.json();
-    const vectors = data.embeddings?.float;
-    if (!vectors || vectors.length !== texts.length) {
-      throw new Error('Cohere embed returned unexpected payload');
-    }
-    return vectors;
   }
 
   /**
@@ -111,6 +128,40 @@ export class EmbeddingsService {
       this.logger.warn(`Rerank unavailable, using vector order: ${err}`);
       return documents.map((_, index) => ({ index, relevance: 0 }));
     }
+  }
+
+  private async embedGeminiFallback(
+    texts: string[],
+    inputType: 'search_query' | 'search_document',
+  ): Promise<number[][]> {
+    if (!this.geminiKey) throw new Error('COHERE_API_KEY not configured');
+
+    const taskType = inputType === 'search_query' ? 'RETRIEVAL_QUERY' : 'RETRIEVAL_DOCUMENT';
+    const url =
+      `https://generativelanguage.googleapis.com/v1beta/models/` +
+      `${this.geminiModel}:embedContent?key=${this.geminiKey}`;
+
+    return Promise.all(
+      texts.map(async (text) => {
+        const res = await fetch(url, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            content: { parts: [{ text }] },
+            taskType,
+            outputDimensionality: this.dimension,
+          }),
+        });
+        if (!res.ok) {
+          const detail = await res.text().catch(() => '');
+          throw new Error(`Gemini embed fallback failed (${res.status}): ${detail.slice(0, 200)}`);
+        }
+        const data = (await res.json()) as { embedding?: { values?: number[] } };
+        const values = data.embedding?.values;
+        if (!values?.length) throw new Error('Gemini embed fallback returned no vector');
+        return values;
+      }),
+    );
   }
 
   chunkText(text: string, maxChunkSize: number = 512): string[] {

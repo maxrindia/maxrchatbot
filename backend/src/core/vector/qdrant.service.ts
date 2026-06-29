@@ -35,28 +35,21 @@ export class QdrantService implements OnModuleInit {
       const collections = await this.client.getCollections();
       const exists = collections.collections.some((c) => c.name === name);
 
-      if (exists) {
-        // Recreate if the existing collection's vector size doesn't match the
-        // current embedding model (e.g. after switching OpenAI 1536 -> Cohere
-        // 1024). Mismatched dimensions make every upsert/search fail.
-        const info = await this.client.getCollection(name);
-        const params: any = info.config?.params?.vectors;
-        const currentSize =
-          typeof params?.size === 'number' ? params.size : undefined;
-        if (currentSize !== undefined && currentSize !== vectorSize) {
-          this.logger.warn(
-            `Qdrant collection ${name} dimension ${currentSize} != ${vectorSize}; recreating.`,
-          );
-          await this.client.deleteCollection(name);
-        } else {
-          return;
-        }
+      if (!exists) {
+        await this.client.createCollection(name, {
+          vectors: { size: vectorSize, distance: 'Cosine' },
+        });
+        this.logger.log(`Created Qdrant collection: ${name} (dim ${vectorSize})`);
+        return;
       }
 
-      await this.client.createCollection(name, {
-        vectors: { size: vectorSize, distance: 'Cosine' },
-      });
-      this.logger.log(`Created Qdrant collection: ${name} (dim ${vectorSize})`);
+      const info = await this.client.getCollection(name);
+      const currentSize = (info.config?.params?.vectors as { size?: number } | undefined)?.size;
+      if (currentSize && currentSize !== vectorSize) {
+        this.logger.warn(
+          `Qdrant collection ${name} dimension ${currentSize} != ${vectorSize}; leaving existing collection unchanged.`,
+        );
+      }
     } catch (err) {
       this.logger.warn(`Unable to ensure Qdrant collection ${name}: ${err}`);
     }
@@ -84,9 +77,5 @@ export class QdrantService implements OnModuleInit {
       payload: r.payload as Record<string, any>,
       score: r.score,
     }));
-  }
-
-  async deleteCollection(name: string) {
-    await this.client.deleteCollection(name);
   }
 }

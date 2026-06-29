@@ -17,9 +17,12 @@ async function bootstrap() {
   // CORS_ORIGINS is '*' (or unset) we reflect the request origin instead of
   // sending a literal "*" header — required because credentials are enabled
   // ("*" + credentials is rejected by browsers). Otherwise use the allow-list.
-  const corsOrigins = configService.get<string>('CORS_ORIGINS', '*');
+  const corsOrigins = configService.get<string>('CORS_ORIGINS', '*').trim();
   app.enableCors({
-    origin: corsOrigins === '*' ? true : corsOrigins.split(','),
+    origin:
+      corsOrigins === '*'
+        ? true
+        : corsOrigins.split(',').map((o) => o.trim()).filter(Boolean),
     methods: ['GET', 'POST', 'PUT', 'DELETE', 'PATCH'],
     credentials: true,
   });

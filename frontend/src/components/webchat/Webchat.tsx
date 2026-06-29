@@ -231,7 +231,12 @@ export default function Webchat() {
                 </div>
               )}
               {messages.map((msg) => {
-                if (msg.type === 'choice' && msg.choices) return <div key={msg.id} />;
+                // Choice messages carry their selectable options separately (rendered
+                // as buttons below). Still show any prompt text they include — e.g.
+                // "Please select one of the options below:" — so typed input that
+                // re-triggers the menu isn't silently dropped. Skip only blank text.
+                const text = msg.content?.trim();
+                if (!text) return null;
                 const calendly =
                   msg.role === 'assistant' ? msg.content.match(CALENDLY_RE)?.[0] : undefined;
                 return (
